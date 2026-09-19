@@ -13,6 +13,10 @@ import { checkDuplicate, imageKey } from "../src/dedupe.js";
 import { authenticateInternalRequest } from "../src/middleware/auth.js";
 
 const app = express();
+// JSON body limit ko increase karein (jaise 10mb ya 50mb tak)
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 15 * 1024 * 1024, files: 10 },
@@ -32,16 +36,47 @@ app.get("/api/health", authenticateInternalRequest, (_req, res) => {
     res.json({ ok: true, hasKey: Boolean(process.env.GROQ_API_KEY) });
 });
 
-// POST /api/extract  — multipart/form-data with one or more "images" files.
-app.post("/api/extract", authenticateInternalRequest, upload.array("images", 10), async (req, res) => {
+// POST /api/extract — JSON body with one or more base64 "images"
+app.post("/api/extract", authenticateInternalRequest, async (req, res) => {
 
-    const files = req.files || [];
-    if (files.length === 0) {
+    // 1. Check karein ki req.body.images array hai ya single string, use array mein convert karein
+    let rawImages = req.body.images;
+    if (!rawImages) {
         return res.status(400).json({ error: "Upload at least one image (field name 'images')." });
+    }
+    if (!Array.isArray(rawImages)) {
+        rawImages = [rawImages]; // Agar single string bheji hai toh array bana dein
+    }
+
+    if (rawImages.length === 0) {
+        return res.status(400).json({ error: "Upload at least one image." });
     }
 
     let dir;
     try {
+        // 2. Base64 strings ko Buffers mein convert karke files array mock karein
+        const files = rawImages.map((imgStr, i) => {
+            // Agar data URL format hai (jaise "data:image/jpeg;base64,/9j/4AAQ..."), toh prefix hata dein
+            let base64Data = imgStr;
+            let extension = "jpg"; // default extension
+
+            if (typeof imgStr === 'string' && imgStr.includes('base64,')) {
+                const matches = imgStr.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+                if (matches) {
+                    extension = matches[1].replace('jpeg', 'jpg');
+                    base64Data = matches[2];
+                } else {
+                    base64Data = imgStr.split(',')[1] || imgStr;
+                }
+            }
+
+            const buffer = Buffer.from(base64Data, 'base64');
+            return {
+                buffer: buffer,
+                originalname: `image-${i + 1}.${extension}`
+            };
+        });
+
         dir = await mkdtemp(path.join(tmpdir(), "pe-"));
         const paths = await Promise.all(
             files.map(async (f, i) => {
@@ -52,10 +87,10 @@ app.post("/api/extract", authenticateInternalRequest, upload.array("images", 10)
             })
         );
 
-        // Dedupe on the image bytes (stable), not the AI output (varies per call).
+        // Dedupe on the image bytes (stable)
         const dup = checkDuplicate(imageKey(files.map((f) => f.buffer)));
 
-        // Single Groq vision call returns the product already in the target format.
+        // Single Groq vision call
         const product = await extractProduct(paths, {
             model: req.body?.model || undefined,
         });
@@ -64,7 +99,6 @@ app.post("/api/extract", authenticateInternalRequest, upload.array("images", 10)
         res.json(product);
 
     } catch (err) {
-
         console.error(err);
         res.status(500).json({ error: err.message || "Extraction failed" });
 
