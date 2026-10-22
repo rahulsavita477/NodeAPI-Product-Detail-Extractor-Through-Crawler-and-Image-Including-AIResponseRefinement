@@ -13,17 +13,20 @@ export async function refineJSONUsingAI(rawJson, options = {}) {
         apiKey: options.apiKey,
         model: options.model,
         temperature: 0.2,
-        // max_tokens: 4096,
-        // response_format: {
-        //     type: "json_object"
-        // }
+        response_format: {
+            type: "json_object"
+        }
     });
 
     const refined = parseJsonLoose(result.content);
 
     if (!refined) {
+        const finishReason = result.completion?.choices?.[0]?.finish_reason;
+        const detail = finishReason === "length"
+            ? "model output was truncated at the token limit"
+            : `model returned invalid JSON${finishReason ? ` (finish reason: ${finishReason})` : ""}`;
         throw new Error(
-            "AI refine failed: invalid JSON from model"
+            `AI refine failed: ${detail}`
         );
     }
 

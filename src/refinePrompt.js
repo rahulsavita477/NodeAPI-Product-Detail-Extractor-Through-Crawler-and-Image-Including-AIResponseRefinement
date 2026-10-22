@@ -32,12 +32,8 @@ export const TARGET_FORMAT = `{
       "scraped_name": "Cooling Tech",
       "att_value": "Vapor Chamber"
     }],
-    "features": [""],
-    // "metaTitle": "",
-    // "metaDescription": "",
-    // "metaKeywords": [""]
+    "features": [""]
 }`;
-// - Generate SEO-friendly metaTitle, metaDescription, and metaKeywords based on product details.
 export const REFINE_RULES = `Instructions:
     - Extract product title, brand, category, description, inTheBox, features (maximum 3 or 4 only), and specs from the input data.
     - Clean up raw scraped specifications: remove useless, redundant, or confusing attributes that do not add end-user value.

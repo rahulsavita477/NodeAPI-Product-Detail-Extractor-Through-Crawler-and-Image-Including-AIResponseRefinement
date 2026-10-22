@@ -37,7 +37,7 @@ export async function callGroqWithFallback(
                 model: currentModel,
                 messages,
                 temperature: options.temperature ?? 0.2,
-                // max_tokens: options.max_tokens ?? 4096,
+                max_tokens: options.max_tokens ?? 1000,
             };
 
             /*
