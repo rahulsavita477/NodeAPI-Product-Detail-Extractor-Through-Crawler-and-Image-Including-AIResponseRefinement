@@ -1,9 +1,14 @@
 import { launch } from 'puppeteer';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { addWarnings } from "./warnings.js";
 
 export async function scrapeProduct(url) {
+    const profileDir = await mkdtemp(path.join(tmpdir(), 'amazon-chrome-'));
     const launchOptions = {
         headless: "new",
+        userDataDir: profileDir,
         args: ['--no-sandbox', '--disable-setuid-sandbox']
     };
     // Use an already-installed Chrome if provided, so Puppeteer's bundled-Chrome
@@ -11,14 +16,15 @@ export async function scrapeProduct(url) {
     if (process.env.PUPPETEER_EXECUTABLE_PATH) {
         launchOptions.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
     }
-    const browser = await launch(launchOptions);
-    const page = await browser.newPage();
-
-    await page.setUserAgent(
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-    );
+    let browser;
 
     try {
+        browser = await launch(launchOptions);
+        const page = await browser.newPage();
+        await page.setUserAgent(
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        );
+
         await page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 });
 
         const productData = await page.evaluate(() => {
@@ -119,7 +125,23 @@ export async function scrapeProduct(url) {
         console.error('Error scraping the page:', error);
         return null;
     } finally {
-        await browser.close();
+        if (browser) {
+            try {
+                await browser.close();
+            } catch (error) {
+                console.warn('Could not close Amazon browser cleanly:', error.message);
+            }
+        }
+        try {
+            await rm(profileDir, {
+                recursive: true,
+                force: true,
+                maxRetries: 5,
+                retryDelay: 200
+            });
+        } catch (error) {
+            console.warn('Could not remove Amazon browser profile:', error.message);
+        }
     }
 }
 
