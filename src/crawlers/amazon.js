@@ -1,48 +1,63 @@
-import { launch } from 'puppeteer';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { chromium } from 'playwright';
 import { addWarnings } from "./warnings.js";
 
 export async function scrapeProduct(url) {
-    const profileDir = await mkdtemp(path.join(tmpdir(), 'amazon-chrome-'));
-    const launchOptions = {
-        headless: "new",
-        userDataDir: profileDir,
-        args: ['--no-sandbox', '--disable-setuid-sandbox']
-    };
-    // Use an already-installed Chrome if provided, so Puppeteer's bundled-Chrome
-    // download is not required (set PUPPETEER_EXECUTABLE_PATH to chrome.exe).
-    if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-        launchOptions.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
-    }
     let browser;
 
     try {
-        browser = await launch(launchOptions);
-        const page = await browser.newPage();
-        await page.setUserAgent(
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-        );
+        browser = await chromium.launch({ args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+        const context = await browser.newContext({
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+        });
+        const page = await context.newPage();
 
-        await page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 });
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.waitForTimeout(1500);
+
+        // Amazon may first show a landing interstitial; continue once, then retry the product URL.
+        const continueShopping = page.getByText('Continue shopping', { exact: true });
+        if (!(await page.locator('#productTitle').count()) && await continueShopping.count()) {
+            await continueShopping.first().click();
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForTimeout(2000);
+        }
+        await page.waitForSelector('#productTitle', { timeout: 15000 }).catch(() => { });
 
         const productData = await page.evaluate(() => {
             const title = document.querySelector('#productTitle')?.innerText.trim() ||
-                document.querySelector('span.B_NuCI')?.innerText.trim();
-
-            const price = document.querySelector('.a-price-whole')?.innerText.trim() ||
-                document.querySelector('._30jeq3')?.innerText.trim();
+                document.querySelector('meta[property="og:title"]')?.content?.trim() || '';
+            const priceNode = document.querySelector(
+                '#corePriceDisplay_desktop_feature_div .a-price .a-offscreen, ' +
+                '#apex_desktop .a-price .a-offscreen, #priceblock_dealprice, ' +
+                '#priceblock_ourprice, .a-price .a-offscreen'
+            );
+            const wholePrice = document.querySelector(
+                '#corePriceDisplay_desktop_feature_div .a-price-whole, #apex_desktop .a-price-whole, .a-price-whole'
+            )?.innerText.trim().replace(/\.$/, '');
+            const priceFraction = document.querySelector(
+                '#corePriceDisplay_desktop_feature_div .a-price-fraction, #apex_desktop .a-price-fraction, .a-price-fraction'
+            )?.innerText.trim();
+            const priceSymbol = document.querySelector(
+                '#corePriceDisplay_desktop_feature_div .a-price-symbol, #apex_desktop .a-price-symbol, .a-price-symbol'
+            )?.innerText.trim() || '₹';
+            const price = (priceNode?.innerText.trim() ||
+                (wholePrice ? `${priceSymbol}${wholePrice}${priceFraction && priceFraction !== '00' ? `.${priceFraction}` : ''}` : ''))
+                .replace(/\s+/g, ' ')
+                .replace(/\.00$/, '');
 
             // ✅ Description from feature bullets
-            const description = Array.from(document.querySelectorAll('#feature-bullets li'))
+            const featureBullets = Array.from(document.querySelectorAll('#feature-bullets li'))
                 .map(li => li.innerText.trim())
-                .filter(Boolean)
-                .join(" ") || "";
+                .filter(text => text && !/^(?:\u200e|\u200f|[•·]\s*)+$/.test(text));
+            const description = featureBullets.join(" ") ||
+                document.querySelector('#productDescription')?.innerText.trim() ||
+                document.querySelector('meta[name="description"]')?.content?.trim() || '';
 
             // ✅ InTheBox (Amazon mein "Included Components" hota hai)
             let inTheBox = "";
-            const includedRow = Array.from(document.querySelectorAll('#detailBullets_feature_div li'))
+            const includedRow = Array.from(document.querySelectorAll(
+                '#detailBullets_feature_div li, #productDetails_feature_div tr, #prodDetails tr'
+            ))
                 .find(li => /Included Components/i.test(li.innerText));
             if (includedRow) {
                 inTheBox = includedRow.innerText.replace(/Included Components[:\s]*/i, "").trim();
@@ -51,10 +66,12 @@ export async function scrapeProduct(url) {
             // ✅ Brand
             let brand = document.querySelector('#bylineInfo')?.innerText.trim() || "";
             brand = brand.replace(/^Brand:\s*/i, "").trim();
-
+            brand = brand.replace(/^Visit the\s+/i, '').replace(/\s+Store$/i, '').trim();
 
             // ✅ Category (Amazon breadcrumb)
-            const category = Array.from(document.querySelectorAll('#wayfinding-breadcrumbs_container li a'))
+            const category = Array.from(document.querySelectorAll(
+                '#wayfinding-breadcrumbs_container li a, #wayfinding-breadcrumbs_feature_div li a, .a-breadcrumb li a'
+            ))
                 .map(a => a.innerText.trim())
                 .filter(Boolean)
                 .join(" > ") || "";
@@ -66,10 +83,13 @@ export async function scrapeProduct(url) {
 
             // ✅ Specs
             const specsArray = [];
-            const specElements = document.querySelectorAll('#productDetails_feature_div table tr, ._14cfVK table tr');
+            const specElements = document.querySelectorAll(
+                '#productDetails_feature_div table tr, #prodDetails table tr, ' +
+                '#technicalSpecifications_section_1 tr, #productOverview_feature_div table tr'
+            );
             specElements.forEach(row => {
-                const key = row.querySelector('th, ._1hLviU')?.innerText.trim();
-                const val = row.querySelector('td, ._2xl877')?.innerText.trim();
+                const key = row.querySelector('th, .a-span3, .a-text-bold')?.innerText.trim();
+                const val = row.querySelector('.a-span9, .prodDetAttrValue, td:last-child')?.innerText.trim();
                 if (key && val) {
                     specsArray.push({ attribute: key, value: val });
                 }
@@ -118,12 +138,19 @@ export async function scrapeProduct(url) {
             return { title, description, inTheBox, price, category, brand, features, specs: specsArray, images, videos };
         });
 
+        if (!productData.title && !productData.price && productData.specs.length === 0) {
+            const pageText = await page.locator('body').innerText().catch(() => '');
+            if (/robot check|captcha|continue shopping/i.test(pageText)) {
+                throw new Error('Amazon blocked the product page with an interstitial or CAPTCHA.');
+            }
+        }
+
         // ✅ Validation warnings
         return addWarnings(productData);
 
     } catch (error) {
         console.error('Error scraping the page:', error);
-        return null;
+        throw error;
     } finally {
         if (browser) {
             try {
@@ -131,16 +158,6 @@ export async function scrapeProduct(url) {
             } catch (error) {
                 console.warn('Could not close Amazon browser cleanly:', error.message);
             }
-        }
-        try {
-            await rm(profileDir, {
-                recursive: true,
-                force: true,
-                maxRetries: 5,
-                retryDelay: 200
-            });
-        } catch (error) {
-            console.warn('Could not remove Amazon browser profile:', error.message);
         }
     }
 }
