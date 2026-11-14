@@ -8,53 +8,38 @@ export const TARGET_FORMAT = `{
     "inTheBox": "",
     "category": "",
     "brand": "",
-	"unfilled_attributes": [{
-      "att_id": 12,
-      "att_name": "RAM",
-      "scraped_name": "",
-      "att_value": ""
-    }],
-    "found_attributes": [{
-      "att_id": 12,
-      "att_name": "RAM",
-      "scraped_name": "Memory & RAM",
-      "att_value": "6 GB"
-    }],
-    "ambiguous_attributes": [{
-      "att_id": 22,
-      "att_name": "Front Camera",
-      "scraped_name": "Secondary Camera",
-      "att_value": "8 MP"
-    }],
-    "new_attributes": [{
-      "att_id": "",
-      "att_name": "",
-      "scraped_name": "Cooling Tech",
-      "att_value": "Vapor Chamber"
-    }],
-    "features": [""]
+    "unfilled_attributes": [],
+    "found_attributes": [],
+    "ambiguous_attributes": [],
+    "new_attributes": [],
+    "features": []
 }`;
 export const REFINE_RULES = `Instructions:
-    - Extract product title, brand, category, description, inTheBox, features (maximum 3 or 4 only), and specs from the input data.
-    - Clean up raw scraped specifications: remove useless, redundant, or confusing attributes that do not add end-user value.
-    - Rename technical or confusing scraped attribute names into clean, user-friendly names.
-    - Compare scraped specs against the system attributes mapping provided in the 'attributes' key of Raw JSON (Format: { "att_id": "att_name" }).
-    - Categorize mapped specifications into four strict groups: 'unfilled_attributes', 'found_attributes', 'ambiguous_attributes', and 'new_attributes'.
-    - Output MUST be valid JSON only, matching the TARGET_FORMAT strictly with no extra text or markdown code blocks.
+    - Extract title, brand, category, description, inTheBox, up to 4 distinct features, and every specification from the raw input.
+    - Read every spec section/group and every item in nested lists, flat lists, or key-value objects. Do not stop after finding a few matches.
+    - Use only evidence present in the raw input. Do not use outside knowledge or infer missing product specifications from the model name.
+    - Keep scraped_name as the exact source attribute label. Do not replace it with a rewritten label.
+    - Do not omit a spec because it seems common, low priority, unfamiliar, oddly named, or not useful for marketing. For example, include Battery, Model Number, Display Size, Processor Type, and similar attributes whenever their values appear in the source.
+    - Preserve each source label and value as provided, including units. Remove only exact duplicate label-and-value pairs; do not merge distinct specs or values.
+    - Keep descriptive fields concise so the complete attribute arrays fit in the response. Never shorten, cap, or drop attribute arrays to save space.
+    - Compare all relevant values in the raw input, including product fields and nested productJSON fields, with the system mapping in the raw input's 'attributes' key (Format: { "att_id": "att_name" }).
+    - Return only valid JSON matching TARGET_FORMAT. Do not add keys, comments, explanations, or markdown.
 
-Prediction & Fallback Rules:
-    - If specs or features are missing, predict reasonable values using identifiable hints from the available raw data (e.g., title, model number) combined with your knowledge.
-    - Predictions MUST remain plausible and consistent with the product. Do NOT fabricate exact measurements, serial numbers, or unique identifiers you cannot infer—use empty string "" or empty array [] instead.
+Exhaustive attribute classification rules:
+    - Process every entry in 'attributes' exactly once. Each mapped att_id must appear in exactly one of 'found_attributes', 'ambiguous_attributes', or 'unfilled_attributes'. Do not omit, duplicate, invent, or change mapped IDs or names.
+    - 'found_attributes': Use when raw input explicitly provides a value that clearly matches the mapped attribute, including an obvious synonym. Use the exact mapped att_id and att_name, the original scraped label, and the source value.
+    - 'ambiguous_attributes': Use only when a source value is relevant but its match to a mapped attribute is genuinely uncertain or conflicting. Do not use this group for clear matches.
+    - 'unfilled_attributes': Use when no value for that mapped attribute is present in the raw input. Set scraped_name and att_value to "" exactly; never predict or derive a missing value.
+    - A spec assigned to a mapped attribute must not also appear in 'new_attributes'.
+    - Classify every source spec exactly once: use 'found_attributes' or 'ambiguous_attributes' when it matches a mapped attribute; otherwise include it in 'new_attributes'.
+    - 'new_attributes' is required for every source spec that has no matching mapped attribute. Do not filter this list by usefulness, importance, or whether the attribute is common. Each item must contain only scraped_name and att_value.
+    - If 'attributes' is absent or empty, return empty mapped-attribute arrays and put every source spec in 'new_attributes'.
 
-Attribute Classification Rules:
-    1. 'found_attributes': Exact or clear synonym match with an attribute in 'attributes'.
-       - Must include 'att_id' (extracted as integer or string key from 'attributes'), 'att_name' (value from 'attributes'), 'scraped_name', and 'att_value'.
-    2. 'ambiguous_attributes': Partial, uncertain, or doubtful match with an attribute in 'attributes'.
-       - Use 'att_id' and 'att_name' of the best-guessed attribute from 'attributes'.
-    3. 'new_attributes': Scraped spec does NOT match any system attribute in 'attributes' but is valuable to users.
-       - Only include 'scraped_name' and 'att_value' (Do NOT include att_id or att_name).
-	4. 'unfilled_attributes': System attributes mapped to the category whose values were NOT found in the scraped data.
-        - Must include 'att_id' (extracted as integer or string key from 'attributes'), 'att_name' (value from 'attributes'), 'scraped_name' (keep null or empty string), and 'att_value' (keep null or empty string).`;
+Output item shapes:
+    - found_attributes and ambiguous_attributes items: { "att_id": <mapped ID>, "att_name": "<mapped name>", "scraped_name": "<original source label>", "att_value": "<source value>" }.
+    - unfilled_attributes items: { "att_id": <mapped ID>, "att_name": "<mapped name>", "scraped_name": "", "att_value": "" }.
+    - new_attributes items: { "scraped_name": "<original source label>", "att_value": "<source value>" }.
+    - If no items belong in a group, return [] for that group.`;
 
 // System prompt for the IMAGE extractor: one vision call that returns the
 // target format directly (no separate refine step).
