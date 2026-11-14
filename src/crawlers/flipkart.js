@@ -15,10 +15,21 @@ function fetchHtml(url) {
 }
 
 async function fetchWithPlaywright(url) {
+    let browser;
     try {
-        const browser = await chromium.launch();
+        browser = await chromium.launch();
         const page = await browser.newPage();
-        await page.goto(url, { waitUntil: 'networkidle' });
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => {
+            const hasTitle = Boolean(
+                document.querySelector('meta[property="og:title"], meta[name="twitter:title"], h1')
+            );
+            const hasPrice = Boolean(
+                document.querySelector('[class*="Nx9bqj"], [class*="_30jeq3"], [itemprop="price"]') ||
+                /₹\s*[\d,]+/.test(document.body?.innerText || '')
+            );
+            return hasTitle || hasPrice;
+        }, null, { timeout: 10000 }).catch(() => { });
         // Wait briefly for dynamic multimedia (iframes/background images) to load
 
         // ✅ "more" button detect karke click karo (agar exist karta)
@@ -39,11 +50,34 @@ async function fetchWithPlaywright(url) {
         await page.waitForTimeout(1000);
 
         const data = await page.evaluate(() => {
+            const structuredProducts = [];
+            const collectProducts = (value) => {
+                if (Array.isArray(value)) {
+                    value.forEach(collectProducts);
+                    return;
+                }
+                if (!value || typeof value !== 'object') return;
+                const types = Array.isArray(value['@type']) ? value['@type'] : [value['@type']];
+                if (types.some(type => typeof type === 'string' && /product/i.test(type))) {
+                    structuredProducts.push(value);
+                }
+                Object.values(value).forEach(collectProducts);
+            };
+            document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
+                try {
+                    collectProducts(JSON.parse(script.textContent || ''));
+                } catch (e) { }
+            });
+            const structuredProduct = structuredProducts.find(product => product.name || product.offers) || {};
+            const getMetaContent = (selector) =>
+                document.querySelector(selector)?.getAttribute('content')?.trim() || '';
+
             let title = '';
             // og:title / twitter:title carry the full, untruncated product name on Flipkart.
             // The visible h1 can contain a "...more" toggle, so prefer the meta tags first.
             title = document.querySelector('meta[property="og:title"]')?.content?.trim() ||
-                document.querySelector('meta[name="twitter:title"]')?.content?.trim() || '';
+                document.querySelector('meta[name="twitter:title"]')?.content?.trim() ||
+                structuredProduct.name?.trim() || '';
             if (!title) {
                 const titleEl = document.querySelector('[data-title], [data-product-title]');
                 title = titleEl?.getAttribute('data-title')?.trim() || titleEl?.textContent?.trim() || '';
@@ -69,19 +103,53 @@ async function fetchWithPlaywright(url) {
                 .replace(/[.\u2026]+$/, '')
                 .trim();
 
-            // The current selling price is the most prominent (largest font) standalone
-            // "₹<amount>" on the page. Flipkart always renders it bigger than the MRP,
-            // the discount %, the "Buy at" offer price and the ad/recommendation prices.
+            const normalizePrice = (value) => {
+                const match = String(value || '').trim().match(/(?:₹\s*|(?:Rs\.?|INR)\s*)([\d,]+(?:\.\d{1,2})?)|^([\d,]+(?:\.\d{1,2})?)$/i);
+                if (!match) return '';
+                const amount = Number((match[1] || match[2]).replace(/,/g, ''));
+                return Number.isFinite(amount)
+                    ? `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(amount)}`
+                    : '';
+            };
+            const offers = Array.isArray(structuredProduct.offers)
+                ? structuredProduct.offers
+                : [structuredProduct.offers];
+            const structuredPrice = offers.find(offer => offer?.price != null || offer?.lowPrice != null);
             let price = '';
+            price = normalizePrice(
+                getMetaContent('meta[property="product:price:amount"]') ||
+                getMetaContent('meta[property="og:price:amount"]') ||
+                getMetaContent('meta[itemprop="price"]') ||
+                structuredPrice?.price ||
+                structuredPrice?.lowPrice
+            );
+            if (!price) {
+                const priceSelectors = [
+                    '[class*="Nx9bqj"]',
+                    '[class*="_30jeq3"]',
+                    '[itemprop="price"]',
+                    '[data-testid*="price"]'
+                ];
+                for (const selector of priceSelectors) {
+                    const element = document.querySelector(selector);
+                    price = normalizePrice(
+                        element?.getAttribute('content') ||
+                        element?.getAttribute('data-price') ||
+                        element?.innerText
+                    );
+                    if (price) break;
+                }
+            }
+            // Fallback to the largest standalone rupee amount in the rendered page.
             const priceNodes = Array.from(document.querySelectorAll('div, span, h1, h2'))
-                .filter(el => /^₹[\d,]+$/.test((el.innerText || '').trim()))
+                .filter(el => /^₹\s*[\d,]+(?:\.\d{1,2})?$/.test((el.innerText || '').trim()))
                 .map(el => ({
                     text: el.innerText.trim(),
                     fontSize: parseFloat(getComputedStyle(el).fontSize) || 0
                 }))
                 .sort((a, b) => b.fontSize - a.fontSize);
-            if (priceNodes.length > 0) {
-                price = priceNodes[0].text;
+            if (!price && priceNodes.length > 0) {
+                price = normalizePrice(priceNodes[0].text);
             }
             // Fallback: the main buy box (it uniquely contains "Apply offers"/"Lowest price").
             if (!price) {
@@ -89,9 +157,13 @@ async function fetchWithPlaywright(url) {
                     .filter(el => /apply offers for maximum savings|lowest price for you|bank offers/i.test(el.innerText || '') && /₹\s*[\d,]+/.test(el.innerText || ''))
                     .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
                 const m = mainBox && mainBox.innerText.match(/₹\s*([\d,]+)/);
-                if (m) price = m[1].trim();
+                if (m) price = `₹${m[1].trim()}`;
             }
-            // Keep full body text so downstream breadcrumb/brand/category parsing still works.
+            const description = getMetaContent('meta[property="og:description"]') ||
+                getMetaContent('meta[name="description"]') ||
+                structuredProduct.description?.trim() || '';
+
+            // Keep full body text for downstream fallback parsing.
             const priceText = document.body.innerText || '';
 
             // Get all images that have rukminim and xif0q pattern (product images)
@@ -133,23 +205,28 @@ async function fetchWithPlaywright(url) {
                 .filter(url => url && url.includes('img.youtube.com/vi/'))
                 .filter((url, idx, arr) => arr.indexOf(url) === idx);
 
-            return { title, price, images: filteredImages, priceText, videos, youtubeThumbnails };
+            return { title, price, description, images: filteredImages, priceText, videos, youtubeThumbnails };
         });
 
         // The plain HTTPS fetch for window.__INITIAL_STATE__ is often blocked by
         // Flipkart's bot protection (403 + reCAPTCHA). The headless browser is
         // not blocked, so read the same state from the rendered page as a fallback.
         // It can load late (or be absent), so wait briefly for it.
-        await page.waitForFunction(() => !!window.__INITIAL_STATE__, { timeout: 5000 }).catch(() => { });
+        await page.waitForFunction(() => !!window.__INITIAL_STATE__, null, { timeout: 5000 }).catch(() => { });
         const initialState = await page
             .evaluate(() => (typeof window !== 'undefined' ? window.__INITIAL_STATE__ || null : null))
             .catch(() => null);
 
-        await browser.close();
         return { ...data, initialState };
     } catch (e) {
         console.error('Playwright error:', e.message);
-        return { title: '', price: '', images: [], videos: [], priceText: '', initialState: null };
+        return { title: '', price: '', description: '', images: [], videos: [], priceText: '', initialState: null };
+    } finally {
+        if (browser) {
+            await browser.close().catch(error => {
+                console.warn('Playwright browser close failed:', error.message);
+            });
+        }
     }
 }
 
@@ -327,12 +404,12 @@ export async function scrapeFlipkart(url) {
         const sellingMatch = playwrightData.priceText.match(/\d+%\s*off?[^₹]*₹\s*([\d,]+)/i);
         const priceMatch = sellingMatch || playwrightData.priceText.match(/₹[\s]*([\d,]+)/);
         if (priceMatch) {
-            price = priceMatch[1].trim();
+            price = `₹${priceMatch[1].trim()}`;
         }
     }
 
     // ✅ Extract description
-    let description = "";
+    let description = (playwrightData.description || "").trim();
 
     // ✅ Brand & Category
     // let brand = "";
@@ -424,6 +501,12 @@ export async function scrapeFlipkart(url) {
         if (generalSection) {
             const inBoxItem = generalSection.specs.find(s => s.attribute.toLowerCase().includes('box'));
             inTheBox = inBoxItem?.value || "";
+        }
+        if (!description) {
+            const descriptionSpec = specs
+                .flatMap(section => section.specs)
+                .find(spec => /description/i.test(spec.attribute));
+            description = descriptionSpec?.value || "";
         }
     }
 
