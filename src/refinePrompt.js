@@ -15,11 +15,13 @@ export const TARGET_FORMAT = `{
     "features": []
 }`;
 export const REFINE_RULES = `Instructions:
-    - Extract title, brand, category, description, inTheBox, up to 4 distinct features, and every specification from the raw input.
+    - Extract title, brand, category, description, inTheBox, up to 4 distinct features, and specifications that matter to a buyer.
     - Read every spec section/group and every item in nested lists, flat lists, or key-value objects. Do not stop after finding a few matches.
     - Use only evidence present in the raw input. Do not use outside knowledge or infer missing product specifications from the model name.
     - Keep scraped_name as the exact source attribute label. Do not replace it with a rewritten label.
-    - Do not omit a spec because it seems common, low priority, unfamiliar, oddly named, or not useful for marketing. For example, include Battery, Model Number, Display Size, Processor Type, and similar attributes whenever their values appear in the source.
+    - In 'new_attributes', include only important, buyer-relevant specifications or attributes that have no matching mapped attribute.
+    - Use the product category and source context to decide importance. Common examples include performance, capacity, size, dimensions, compatibility, connectivity, materials, model number, warranty, power, safety, and included-item details.
+    - Do not include generic marketing claims, slogans, sales copy, store/legal notices, ratings, review counts, stock-status text, or delivery and payment details as attributes.
     - Preserve each source label and value as provided, including units. Remove only exact duplicate label-and-value pairs; do not merge distinct specs or values.
     - Keep descriptive fields concise so the complete attribute arrays fit in the response. Never shorten, cap, or drop attribute arrays to save space.
     - Compare all relevant values in the raw input, including product fields and nested productJSON fields, with the system mapping in the raw input's 'attributes' key (Format: { "att_id": "att_name" }).
@@ -31,9 +33,9 @@ Exhaustive attribute classification rules:
     - 'ambiguous_attributes': Use only when a source value is relevant but its match to a mapped attribute is genuinely uncertain or conflicting. Do not use this group for clear matches.
     - 'unfilled_attributes': Use when no value for that mapped attribute is present in the raw input. Set scraped_name and att_value to "" exactly; never predict or derive a missing value.
     - A spec assigned to a mapped attribute must not also appear in 'new_attributes'.
-    - Classify every source spec exactly once: use 'found_attributes' or 'ambiguous_attributes' when it matches a mapped attribute; otherwise include it in 'new_attributes'.
-    - 'new_attributes' is required for every source spec that has no matching mapped attribute. Do not filter this list by usefulness, importance, or whether the attribute is common. Each item must contain only scraped_name and att_value.
-    - If 'attributes' is absent or empty, return empty mapped-attribute arrays and put every source spec in 'new_attributes'.
+    - For unmatched source specs, add only important buyer-relevant attributes to 'new_attributes'; omit low-value, duplicate, or purely marketing text.
+    - 'new_attributes' must contain only original source labels and values in the shape { "scraped_name": "<original source label>", "att_value": "<source value>" }. Do not rewrite labels or invent values.
+    - If 'attributes' is absent or empty, return empty mapped-attribute arrays and put only important buyer-relevant source specs in 'new_attributes'.
 
 Output item shapes:
     - found_attributes and ambiguous_attributes items: { "att_id": <mapped ID>, "att_name": "<mapped name>", "scraped_name": "<original source label>", "att_value": "<source value>" }.
