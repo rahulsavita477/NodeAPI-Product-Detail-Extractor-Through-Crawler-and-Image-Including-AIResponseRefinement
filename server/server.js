@@ -4,26 +4,33 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import express from "express";
 import cors from "cors";
-import multer from "multer";
+// import multer from "multer";
 import { extractProduct } from "../src/index.js";
 import { crawlFlipkart } from "../src/crawlers/flipkart.js";
 import { crawlAmazon } from "../src/crawlers/amazon.js";
 import { refineJSONUsingAI } from "../src/aiRefine.js";
 import { checkDuplicate, imageKey } from "../src/dedupe.js";
 import { authenticateInternalRequest } from "../src/middleware/auth.js";
+import KnowledgeBase from "../src/knowledge_base/knowledgeBase.js";
+import { SellerRagService } from "../src/knowledge_base/regService.js";
 
 const app = express();
-// JSON body limit ko increase karein (jaise 10mb ya 50mb tak)
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '50mb' })); // JSON body limit ko increase karein (jaise 10mb ya 50mb tak)
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 15 * 1024 * 1024, files: 10 },
-});
-
 app.use(cors());
 app.use(express.json());
+
+// 1. Knowledge base load karein
+const kb = new KnowledgeBase();
+kb.load();
+
+// 2. SellerRagService initialize karein (andar se callGroqWithFallback use karega)
+const ragService = new SellerRagService(kb);
+
+// const upload = multer({
+//     storage: multer.memoryStorage(),
+//     limits: { fileSize: 15 * 1024 * 1024, files: 10 },
+// });
 
 // crawler endpoints refine only when explicitly asked (?refine=true)
 // function wantsRefine(req) {
@@ -111,21 +118,12 @@ app.post("/api/extract", authenticateInternalRequest, async (req, res) => {
 app.post("/api/flipkart", authenticateInternalRequest, async (req, res) => {
 
     const url = req.body.url;
-    // const category = req.body.category;
-    // const brand = req.body.brand;
-    // const attributes = req.body.attributes;
 
     try {
 
         // Dedupe on the URL (stable), not the AI/crawler output (varies per call).
         const dup = checkDuplicate(url);
         let product = await crawlFlipkart(url);
-        // product.category = category;
-        // product.brand = brand;
-        // product.attributes = attributes;
-
-        // if (wantsRefine(req)) product = await refineJSONUsingAI(product);
-
         product.isDuplicate = dup;
 
         res.json(product);
@@ -140,18 +138,10 @@ app.post("/api/flipkart", authenticateInternalRequest, async (req, res) => {
 app.post("/api/amazon", authenticateInternalRequest, async (req, res) => {
 
     const url = req.body?.url;
-    // const category = req.body.category;
-    // const brand = req.body.brand;
-    // const attributes = req.body.attributes;
 
     try {
         const dup = checkDuplicate(url);
         let product = await crawlAmazon(url);
-        // product.category = category;
-        // product.brand = brand;
-        // product.attributes = attributes;
-
-        // if (wantsRefine(req)) product = await refineJSONUsingAI(product);
         product.isDuplicate = dup;
         res.json(product);
 
@@ -185,6 +175,37 @@ app.post("/api/refineProductData", authenticateInternalRequest, async (req, res)
 
         console.error(err);
         res.status(500).json({ error: err.message || "Flipkart crawl failed" });
+    }
+});
+
+// Main Seller Assistant RAG API endpoint
+app.post("/api/seller-assistant", async (req, res) => {
+    try {
+        const rawMessage = req.body?.message;
+        const pageContext =
+            typeof req.body?.pageContext === "string"
+                ? req.body.pageContext
+                : "general";
+
+        if (typeof rawMessage !== "string" || !rawMessage.trim()) {
+            return res.status(400).json({ error: "message is required" });
+        }
+
+        const message = rawMessage.trim().slice(0, 600);
+
+        // ragService.ask() ke andar KB retrieval + callGroqWithFallback() call hota hai
+        const result = await ragService.ask({
+            message,
+            pageContext,
+        });
+
+        return res.json(result);
+    } catch (err) {
+        console.error("Seller assistant API error:", err);
+        return res.status(500).json({
+            error: "Assistant temporarily unavailable",
+            supportEmail: "support@roposhop.in",
+        });
     }
 });
 
